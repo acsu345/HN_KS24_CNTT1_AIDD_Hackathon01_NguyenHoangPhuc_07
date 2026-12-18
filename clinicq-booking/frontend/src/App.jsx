@@ -1,5 +1,13 @@
 import { useEffect, useState } from "react";
-import { createAppointment, fetchAppointments, fetchDoctors, fetchHealth } from "./api/appointmentsApi";
+import {
+  checkInAppointment,
+  createAppointment,
+  fetchAppointments,
+  fetchDoctors,
+  fetchHealth,
+  fetchRescheduleHistory,
+  rescheduleAppointment,
+} from "./api/appointmentsApi";
 
 const SLOT_TIMES = [
   "08:00", "08:30", "09:00", "09:30", "10:00", "10:30", "11:00", "11:30",
@@ -20,6 +28,14 @@ const STATUS_LABELS = {
   CANCELLED: "Đã huỷ",
 };
 
+const SPECIALTY_LABELS = {
+  GENERAL: "Đa khoa (GENERAL)",
+  PEDIATRICS: "Nhi khoa (PEDIATRICS)",
+  DERMATOLOGY: "Da liễu (DERMATOLOGY)",
+};
+
+const HISTORY_STORAGE_KEY = "clinicq_history_appointment_id";
+
 const money = (value) => `${Number(value || 0).toLocaleString("vi-VN")} VND`;
 
 export default function App() {
@@ -27,8 +43,16 @@ export default function App() {
   const [doctors, setDoctors] = useState([]);
   const [appointments, setAppointments] = useState([]);
   const [form, setForm] = useState(INITIAL_FORM);
-  const [filters, setFilters] = useState({ status: "", patient: "" });
+  const [filters, setFilters] = useState({ status: "", specialty: "", patient: "" });
   const [banner, setBanner] = useState(null);
+  const [checkInTarget, setCheckInTarget] = useState(null);
+  const [arrivalTime, setArrivalTime] = useState("");
+  const [rescheduleTarget, setRescheduleTarget] = useState(null);
+  const [rescheduleForm, setRescheduleForm] = useState({ newDate: "", newStartTime: "08:00" });
+  const [historyTargetId, setHistoryTargetId] = useState(
+    () => window.localStorage.getItem(HISTORY_STORAGE_KEY) || ""
+  );
+  const [historyItems, setHistoryItems] = useState([]);
 
   async function refreshList(nextFilters = filters) {
     try {
@@ -40,11 +64,30 @@ export default function App() {
     }
   }
 
+  async function loadHistory(appointmentId) {
+    try {
+      const data = await fetchRescheduleHistory(appointmentId);
+      const idStr = String(appointmentId);
+      setHistoryTargetId(idStr);
+      setHistoryItems(data.history || []);
+      window.localStorage.setItem(HISTORY_STORAGE_KEY, idStr);
+    } catch (err) {
+      window.localStorage.removeItem(HISTORY_STORAGE_KEY);
+      setHistoryTargetId("");
+      setHistoryItems([]);
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
   useEffect(() => {
     refreshList();
     fetchDoctors()
       .then((data) => setDoctors(data.doctors))
       .catch((err) => setBanner({ type: "err", text: err.message }));
+    const savedHistoryId = window.localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (savedHistoryId) {
+      loadHistory(savedHistoryId);
+    }
   }, []);
 
   async function handleCreate(event) {
@@ -63,6 +106,64 @@ export default function App() {
     const next = { ...filters, [field]: value };
     setFilters(next);
     refreshList(next);
+  }
+
+  function openCheckIn(appointment) {
+    setRescheduleTarget(null);
+    setCheckInTarget(appointment);
+    setArrivalTime(appointment.startTime || "");
+  }
+
+  async function handleCheckInSubmit(event) {
+    event.preventDefault();
+    if (!checkInTarget) return;
+    try {
+      const data = await checkInAppointment(checkInTarget.id, arrivalTime);
+      setBanner({
+        type: "ok",
+        text: `Đã check-in lịch #${data.appointment.id} lúc ${data.appointment.arrivalTime}`,
+      });
+      setCheckInTarget(null);
+      setArrivalTime("");
+      await refreshList();
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  function openReschedule(appointment) {
+    setCheckInTarget(null);
+    setRescheduleTarget(appointment);
+    setRescheduleForm({
+      newDate: appointment.appointmentDate || "",
+      newStartTime: appointment.startTime || "08:00",
+    });
+  }
+
+  async function handleRescheduleSubmit(event) {
+    event.preventDefault();
+    if (!rescheduleTarget) return;
+    try {
+      const data = await rescheduleAppointment(rescheduleTarget.id, rescheduleForm);
+      const idStr = String(data.appointment.id);
+      setBanner({
+        type: "ok",
+        text: `Đã đổi lịch #${data.appointment.id} sang ${data.appointment.appointmentDate} ${data.appointment.startTime} (phí đổi: ${money(data.fee)})`,
+      });
+      setRescheduleTarget(null);
+      setHistoryTargetId(idStr);
+      setHistoryItems(data.history || []);
+      window.localStorage.setItem(HISTORY_STORAGE_KEY, idStr);
+      await refreshList();
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  function closeHistory() {
+    setHistoryTargetId("");
+    setHistoryItems([]);
+    window.localStorage.removeItem(HISTORY_STORAGE_KEY);
   }
 
   return (
@@ -104,11 +205,117 @@ export default function App() {
         </form>
       </div>
 
+      {checkInTarget && (
+        <div className="card">
+          <h3>
+            Check-in lịch #{checkInTarget.id} · {checkInTarget.patientName} ({checkInTarget.appointmentDate}{" "}
+            {checkInTarget.startTime})
+          </h3>
+          <form className="action-row" onSubmit={handleCheckInSubmit}>
+            <label>
+              Giờ đến (HH:mm){" "}
+              <input
+                type="text"
+                placeholder="HH:mm"
+                value={arrivalTime}
+                onChange={(e) => setArrivalTime(e.target.value)}
+              />
+            </label>
+            <button type="submit">Xác nhận Check-in</button>
+            <button type="button" className="secondary" onClick={() => setCheckInTarget(null)}>
+              Huỷ
+            </button>
+          </form>
+        </div>
+      )}
+
+      {rescheduleTarget && (
+        <div className="card">
+          <h3>
+            Đổi lịch #{rescheduleTarget.id} · {rescheduleTarget.patientName} (Hiện tại:{" "}
+            {rescheduleTarget.appointmentDate} {rescheduleTarget.startTime}, đã đổi{" "}
+            {rescheduleTarget.rescheduleCount}/2)
+          </h3>
+          <form className="action-row" onSubmit={handleRescheduleSubmit}>
+            <label>
+              Ngày mới{" "}
+              <input
+                type="date"
+                value={rescheduleForm.newDate}
+                onChange={(e) => setRescheduleForm({ ...rescheduleForm, newDate: e.target.value })}
+              />
+            </label>
+            <label>
+              Giờ mới{" "}
+              <select
+                value={rescheduleForm.newStartTime}
+                onChange={(e) => setRescheduleForm({ ...rescheduleForm, newStartTime: e.target.value })}
+              >
+                {SLOT_TIMES.map((time) => (
+                  <option key={time} value={time}>{time}</option>
+                ))}
+              </select>
+            </label>
+            <button type="submit">Xác nhận Đổi lịch</button>
+            <button type="button" className="secondary" onClick={() => setRescheduleTarget(null)}>
+              Huỷ
+            </button>
+          </form>
+        </div>
+      )}
+
+      {historyTargetId && (
+        <div className="card">
+          <div className="action-row" style={{ justifyContent: "space-between", marginBottom: "8px" }}>
+            <h3 style={{ margin: 0 }}>Lịch sử đổi lịch · Lịch #{historyTargetId}</h3>
+            <button type="button" className="secondary" onClick={closeHistory}>
+              Đóng
+            </button>
+          </div>
+          {historyItems.length === 0 ? (
+            <div className="meta" style={{ marginBottom: 0 }}>Chưa có lịch sử đổi lịch.</div>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Lần</th>
+                  <th>Ngày cũ</th>
+                  <th>Giờ cũ</th>
+                  <th>Ngày mới</th>
+                  <th>Giờ mới</th>
+                  <th>Phí đổi</th>
+                  <th>Ngày thực hiện</th>
+                </tr>
+              </thead>
+              <tbody>
+                {historyItems.map((item, index) => (
+                  <tr key={item.id}>
+                    <td>{index + 1}</td>
+                    <td>{item.oldDate}</td>
+                    <td>{item.oldStartTime}</td>
+                    <td>{item.newDate}</td>
+                    <td>{item.newStartTime}</td>
+                    <td>{money(item.rescheduleFee)}</td>
+                    <td>{item.executedDate}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
       <div className="card">
         <div className="filter-row">
           <select value={filters.status} onChange={(e) => changeFilter("status", e.target.value)}>
             <option value="">Tất cả trạng thái</option>
             {Object.entries(STATUS_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
+          <select value={filters.specialty} onChange={(e) => changeFilter("specialty", e.target.value)}>
+            <option value="">Tất cả chuyên khoa</option>
+            {Object.entries(SPECIALTY_LABELS).map(([value, label]) => (
               <option key={value} value={value}>{label}</option>
             ))}
           </select>
@@ -121,7 +328,17 @@ export default function App() {
         <table>
           <thead>
             <tr>
-              <th>ID</th><th>Bác sĩ</th><th>Bệnh nhân</th><th>Ngày hẹn</th><th>Giờ</th><th>Phí khám</th><th>Trạng thái</th>
+              <th>ID</th>
+              <th>Bác sĩ</th>
+              <th>Chuyên khoa</th>
+              <th>Bệnh nhân</th>
+              <th>Ngày hẹn</th>
+              <th>Giờ</th>
+              <th>Giờ đến</th>
+              <th>Phí khám</th>
+              <th>Đổi lịch</th>
+              <th>Trạng thái</th>
+              <th>Thao tác</th>
             </tr>
           </thead>
           <tbody>
@@ -129,11 +346,35 @@ export default function App() {
               <tr key={appointment.id}>
                 <td>{appointment.id}</td>
                 <td>{appointment.doctor?.name}</td>
+                <td>{appointment.doctor?.specialty}</td>
                 <td>{appointment.patientName}</td>
                 <td>{appointment.appointmentDate}</td>
                 <td>{appointment.startTime}</td>
+                <td>{appointment.arrivalTime || "-"}</td>
                 <td>{money(appointment.consultationFee)}</td>
+                <td>
+                  {appointment.rescheduleCount > 0
+                    ? `${appointment.rescheduleCount}/2 (${money(appointment.rescheduleFee)})`
+                    : "0/2"}
+                </td>
                 <td>{STATUS_LABELS[appointment.status] || appointment.status}</td>
+                <td>
+                  <div className="action-row">
+                    {appointment.status === "BOOKED" && (
+                      <>
+                        <button type="button" onClick={() => openCheckIn(appointment)}>
+                          Check-in
+                        </button>
+                        <button type="button" className="secondary" onClick={() => openReschedule(appointment)}>
+                          Đổi lịch
+                        </button>
+                      </>
+                    )}
+                    <button type="button" className="secondary" onClick={() => loadHistory(appointment.id)}>
+                      Lịch sử
+                    </button>
+                  </div>
+                </td>
               </tr>
             ))}
           </tbody>

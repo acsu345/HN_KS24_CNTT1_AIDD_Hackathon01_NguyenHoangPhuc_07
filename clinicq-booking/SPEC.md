@@ -27,7 +27,7 @@
   - Không tìm thấy `id` -> `404 Not Found` (`{"error": "Appointment not found"}`).
   - `arrivalTime` thiếu hoặc không đúng giờ đồng hồ `HH:mm` (`00:00`–`23:59`, dùng `parseClockTime`) -> `400 Bad Request`.
   - Trạng thái hiện tại khác `BOOKED` -> `409 Conflict` (`{"error": "Only BOOKED appointments can check in"}`).
-  - Ngày hẹn khác `CLINICQ_TODAY` (`!appointmentDate.equals(today)`) -> `400 Bad Request` (`{"error": "Check-in is only allowed on the appointment date"}`).
+  - Ngày hẹn khác `CLINICQ_TODAY` (`!appointmentDate.equals(today)`) -> `409 Conflict` (`{"error": "Check-in is only allowed on the appointment date"}`).
   - Độ trễ: cho phép đến sớm, đúng giờ, hoặc **trễ tối đa 15 phút** (`arrivalTime <= startTime + 15 phút`). Nếu trễ `> 15 phút`, áp dụng **Quy tắc tự quyết** bên dưới.
 - **Kết quả thành công (`200 OK`)**:
   - Cập nhật `status = CHECKED_IN`, `arrival_time = arrivalTime`.
@@ -59,35 +59,34 @@
   ```json
   {
     "newDate": "YYYY-MM-DD",
-    "newStartTime": "HH:mm",
-    "reason": "Optional text"
+    "newStartTime": "HH:mm"
   }
   ```
 - **Kiểm tra hợp lệ**:
   - Không tìm thấy `id` -> `404 Not Found`.
   - Trạng thái hiện tại khác `BOOKED` -> `409 Conflict` (`{"error": "Only BOOKED appointments can be rescheduled"}`).
+  - Ngày hẹn cũ `< today` (`appointmentDate.isBefore(today)`) -> `409 Conflict` (`{"error": "Past appointments cannot be rescheduled"}`).
   - `rescheduleCount >= 2` (tối đa 2 lần đổi, lần thứ 3 bị chặn) -> `409 Conflict` (`{"error": "Maximum reschedule limit (2) reached"}`).
-  - Kiểm tra ngày hẹn cũ so với `today = getToday()`:
-    - `appointmentDate.isBefore(today)` (lịch đã qua) -> `400 Bad Request` (`{"error": "Past appointments cannot be rescheduled"}`).
-    - `ChronoUnit.DAYS.between(today, appointmentDate) < 1` (đổi đúng ngày hẹn, báo trước 0 ngày) -> `400 Bad Request` (`{"error": "Cannot reschedule on the appointment date; must notify at least 1 day in advance"}`).
   - Kiểm tra ngày/giờ mới:
-    - `newDate` phải hợp lệ (`parseStrictDate`) và `!newDate.isBefore(today)` -> nếu sai hoặc trong quá khứ -> `400 Bad Request`.
+    - `newDate` phải hợp lệ (`parseStrictDate`) và nằm trong `(today, today + 14 ngày]` -> sai -> `400 Bad Request`.
     - `newStartTime` phải đúng slot (`parseSlotTime`: `:00` hoặc `:30`, `08:00–11:30` hoặc `13:30–16:30`) -> sai -> `400 Bad Request`.
     - Không trùng nguyên lịch cũ (`newDate.equals(oldDate) && newStartTime.equals(oldStartTime)`) -> `400 Bad Request`.
   - Kiểm tra trùng slot bác sĩ:
     - Trùng khi cùng `doctor_id`, `newDate`, `newStartTime` có lịch với `status IN (BOOKED, CHECKED_IN, COMPLETED)`.
     - **`CANCELLED` không giữ slot**: lịch đã `CANCELLED` ở khung giờ đích không gây xung đột -> cho phép đổi vào.
     - Nếu trùng -> `409 Conflict` (`{"error": "Doctor already has an appointment in this slot"}`).
-- **Tính phí đổi lịch (`feeDelta`)**:
+- **Tính phí đổi lịch (`fee`)**:
   - `daysNotice = ChronoUnit.DAYS.between(today, oldAppointmentDate)`:
-    - `daysNotice >= 3`: `feeDelta = 0`.
-    - `1 <= daysNotice <= 2`: `feeDelta = roundToThousand(consultationFee * 15%)` (VD: `230,000 * 15% = 34,500 -> 35,000`; khớp row `#21` trong `init.sql`).
+    - `daysNotice >= 3`: `0%` (`fee = 0`).
+    - `1 <= daysNotice <= 2`: `15%` của `consultationFee`, làm tròn hàng nghìn (`230,000 * 15% = 34,500 -> 35,000`).
+    - `daysNotice == 0` (đúng ngày hẹn): `30%` của `consultationFee`, làm tròn hàng nghìn.
 - **Cập nhật khi thành công (`200 OK`)**:
+  - Giữ nguyên `doctor` và `consultationFee`.
   - `appointmentDate = newDate`, `startTime = newStartTime`.
   - `rescheduleCount = rescheduleCount + 1`.
-  - `rescheduleFee = rescheduleFee + feeDelta`.
-  - Lưu 1 bản ghi vào bảng lịch sử đổi lịch.
-  - Trả về `{"appointment": ..., "feeCharged": feeDelta}`.
+  - `rescheduleFee = rescheduleFee + fee`.
+  - Lưu 1 bản ghi vào `appointment_reschedule_history` (`old_date`, `old_start_time`, `new_date`, `new_start_time`, `reschedule_fee`, `executed_date`).
+  - Trả về `{"appointment": ..., "fee": fee, "history": [...]}`.
 
 ### 2. Thiết kế bảng lịch sử đổi lịch (tương thích khi chạy lại `init.sql`)
 - Tên bảng: `appointment_reschedule_history` (entity `AppointmentRescheduleHistory`).
@@ -96,13 +95,12 @@
 - **Cấu trúc cột**:
   - `id BIGINT AUTO_INCREMENT PRIMARY KEY`
   - `appointment_id BIGINT NOT NULL` (`FK -> appointments(id)`)
-  - `previous_date DATE NOT NULL`
-  - `previous_start_time TIME NOT NULL`
+  - `old_date DATE NOT NULL`
+  - `old_start_time TIME NOT NULL`
   - `new_date DATE NOT NULL`
   - `new_start_time TIME NOT NULL`
   - `reschedule_fee INT NOT NULL DEFAULT 0`
-  - `rescheduled_on DATE NOT NULL` (ghi nhận theo `CLINICQ_TODAY`)
-  - `reason VARCHAR(255) NULL`
+  - `executed_date DATE NOT NULL` (ghi nhận theo `CLINICQ_TODAY`)
 - **Endpoint xem lịch sử**: `GET /api/appointments/{id}/reschedule-history`
   - Nếu `id` không tồn tại -> `404 Not Found`.
   - Thành công -> `200 OK`, trả về `{"history": [...]}` sắp xếp `id ASC`.
@@ -157,9 +155,9 @@
 | Tình huống | HTTP Status |
 |---|---|
 | `patient` có dấu cách / chữ thường, `specialty` hợp lệ | `200` |
-| `status` / `specialty` / `discountCode` / `serviceFee < 0` / ngày giờ sai format / lịch quá khứ / đổi đúng ngày hẹn / check-in khác ngày / check-in trễ > 15 phút / `from > to` | `400` |
+| `status` / `specialty` / `discountCode` / `serviceFee < 0` / ngày giờ sai format / lịch quá khứ / đổi đúng ngày hẹn / check-in trễ > 15 phút / `from > to` | `400` |
 | `doctorId` hoặc `appointmentId` không tồn tại | `404` |
-| Sai chuyển trạng thái (check-in hoặc đổi lịch khi không phải `BOOKED`, hoàn tất khi không phải `CHECKED_IN`), vượt quá 2 lần đổi lịch, trùng khung giờ bác sĩ (trừ `CANCELLED`) | `409` |
+| Sai chuyển trạng thái (check-in hoặc đổi lịch khi không phải `BOOKED`, hoàn tất khi không phải `CHECKED_IN`), check-in khác ngày hẹn, vượt quá 2 lần đổi lịch, trùng khung giờ bác sĩ (trừ `CANCELLED`) | `409` |
 
 ## Phạm vi không làm (Out-of-Scope)
 - API/UI huỷ lịch (`CANCELLED`), thêm/sửa/xoá bác sĩ, quản lý bệnh nhân riêng.

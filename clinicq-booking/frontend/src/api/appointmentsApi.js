@@ -14,9 +14,10 @@ export async function fetchDoctors() {
   return parseResponse(await fetch("/api/doctors"));
 }
 
-export async function fetchAppointments({ status = "", patient = "" } = {}) {
+export async function fetchAppointments({ status = "", patient = "", specialty = "" } = {}) {
   const params = new URLSearchParams();
   if (status) params.set("status", status);
+  if (specialty) params.set("specialty", specialty);
   if (patient) params.set("patient", patient);
   const query = params.toString();
   return parseResponse(await fetch(`/api/appointments${query ? `?${query}` : ""}`));
@@ -30,4 +31,28 @@ export async function createAppointment(payload) {
       body: JSON.stringify(payload),
     })
   );
+}
+
+export async function checkInAppointment(id, arrivalTime) {
+  return parseResponse(
+    await fetch(`/api/appointments/${id}/check-in`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ arrivalTime }),
+    })
+  );
+}
+
+export async function rescheduleAppointment(id, payload) {
+  return parseResponse(
+    await fetch(`/api/appointments/${id}/reschedule`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+  );
+}
+
+export async function fetchRescheduleHistory(id) {
+  return parseResponse(await fetch(`/api/appointments/${id}/reschedule-history`));
 }

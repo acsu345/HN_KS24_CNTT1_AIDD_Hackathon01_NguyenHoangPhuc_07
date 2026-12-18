@@ -1,19 +1,30 @@
 package com.clinicq.service;
 
+import com.clinicq.dto.CheckInRequest;
 import com.clinicq.dto.CreateAppointmentRequest;
+import com.clinicq.dto.RescheduleAppointmentRequest;
+import com.clinicq.dto.RescheduleAppointmentResponse;
 import com.clinicq.exception.ApiException;
 import com.clinicq.model.Appointment;
+import com.clinicq.model.AppointmentRescheduleHistory;
 import com.clinicq.model.AppointmentStatus;
 import com.clinicq.model.Doctor;
+import com.clinicq.model.Specialty;
 import com.clinicq.repository.AppointmentRepository;
+import com.clinicq.repository.AppointmentRescheduleHistoryRepository;
 import com.clinicq.repository.DoctorRepository;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Locale;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class AppointmentService {
@@ -21,20 +32,25 @@ public class AppointmentService {
   public static final LocalTime MORNING_LAST_SLOT = LocalTime.of(11, 30);
   public static final LocalTime AFTERNOON_FIRST_SLOT = LocalTime.of(13, 30);
   public static final LocalTime AFTERNOON_LAST_SLOT = LocalTime.of(16, 30);
+  public static final int MAX_RESCHEDULE_COUNT = 2;
+  public static final int MAX_RESCHEDULE_ADVANCE_DAYS = 14;
   /** Every status except CANCELLED keeps the doctor's slot. */
   private static final List<AppointmentStatus> SLOT_HOLDING_STATUSES =
       List.of(AppointmentStatus.BOOKED, AppointmentStatus.CHECKED_IN, AppointmentStatus.COMPLETED);
 
   private final AppointmentRepository appointmentRepository;
   private final DoctorRepository doctorRepository;
+  private final AppointmentRescheduleHistoryRepository historyRepository;
   private final String configuredToday;
 
   public AppointmentService(
       AppointmentRepository appointmentRepository,
       DoctorRepository doctorRepository,
+      AppointmentRescheduleHistoryRepository historyRepository,
       @Value("${clinicq.today:2026-12-23}") String configuredToday) {
     this.appointmentRepository = appointmentRepository;
     this.doctorRepository = doctorRepository;
+    this.historyRepository = historyRepository;
     this.configuredToday = configuredToday;
   }
 
@@ -78,31 +94,164 @@ public class AppointmentService {
     return time;
   }
 
+  public static final int CHECK_IN_GRACE_MINUTES = 15;
+
   public List<Doctor> listDoctors() {
     return doctorRepository.findAllByOrderByIdAsc();
   }
 
   public List<Appointment> listAppointments(String statusFilter, String patientFilter) {
+    return listAppointments(statusFilter, patientFilter, null);
+  }
+
+  public List<Appointment> listAppointments(
+      String statusFilter, String patientFilter, String specialtyFilter) {
     AppointmentStatus status = null;
-    if (statusFilter != null && !statusFilter.isEmpty()) {
+    if (statusFilter != null && !statusFilter.trim().isEmpty()) {
       try {
-        status = AppointmentStatus.valueOf(statusFilter);
+        status = AppointmentStatus.valueOf(statusFilter.trim());
       } catch (IllegalArgumentException ex) {
         throw new ApiException(HttpStatus.BAD_REQUEST, "Invalid status filter");
       }
     }
+
+    Specialty specialty = null;
+    if (specialtyFilter != null && !specialtyFilter.trim().isEmpty()) {
+      try {
+        specialty = Specialty.valueOf(specialtyFilter.trim().toUpperCase(Locale.ROOT));
+      } catch (IllegalArgumentException ex) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "Invalid specialty filter");
+      }
+    }
+
+    String normalizedPatient = patientFilter == null ? "" : patientFilter.trim().toLowerCase(Locale.ROOT);
 
     List<Appointment> appointments = appointmentRepository.findAllByOrderByIdAsc();
     if (status != null) {
       final AppointmentStatus targetStatus = status;
       appointments = appointments.stream().filter(a -> a.getStatus() == targetStatus).toList();
     }
-    if (patientFilter != null && !patientFilter.isEmpty()) {
+    if (specialty != null) {
+      final Specialty targetSpecialty = specialty;
       appointments = appointments.stream()
-          .filter(a -> a.getPatientName().contains(patientFilter))
+          .filter(a -> a.getDoctor() != null && a.getDoctor().getSpecialty() == targetSpecialty)
+          .toList();
+    }
+    if (!normalizedPatient.isEmpty()) {
+      appointments = appointments.stream()
+          .filter(a -> a.getPatientName() != null
+              && a.getPatientName().toLowerCase(Locale.ROOT).contains(normalizedPatient))
           .toList();
     }
     return appointments;
+  }
+
+  public Appointment checkInAppointment(Long appointmentId, CheckInRequest request) {
+    Appointment appointment = appointmentRepository.findById(appointmentId)
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Appointment not found"));
+
+    LocalTime arrivalTime = parseClockTime(request == null ? null : request.getArrivalTime(), "arrivalTime");
+
+    if (appointment.getStatus() != AppointmentStatus.BOOKED) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only BOOKED appointments can check in");
+    }
+    if (!appointment.getAppointmentDate().equals(getToday())) {
+      throw new ApiException(HttpStatus.CONFLICT, "Check-in is only allowed on the appointment date");
+    }
+
+    LocalTime latestAllowedArrival = appointment.getStartTime().plusMinutes(CHECK_IN_GRACE_MINUTES);
+    if (arrivalTime.isAfter(latestAllowedArrival)) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "Check-in rejected: arrival time is more than 15 minutes late");
+    }
+
+    appointment.setStatus(AppointmentStatus.CHECKED_IN);
+    appointment.setArrivalTime(arrivalTime);
+    return appointmentRepository.save(appointment);
+  }
+
+  /** Calculates (baseAmount * percent / 100) rounded half-up to the nearest 1,000 VND. */
+  public int roundPercentageToThousand(long baseAmount, int percent) {
+    if (baseAmount <= 0 || percent <= 0) {
+      return 0;
+    }
+    return BigDecimal.valueOf(baseAmount)
+        .multiply(BigDecimal.valueOf(percent))
+        .divide(BigDecimal.valueOf(100_000L), 0, RoundingMode.HALF_UP)
+        .intValueExact() * 1000;
+  }
+
+  @Transactional
+  public RescheduleAppointmentResponse rescheduleAppointment(
+      Long appointmentId, RescheduleAppointmentRequest request) {
+    Appointment appointment = appointmentRepository.findById(appointmentId)
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Appointment not found"));
+
+    if (appointment.getStatus() != AppointmentStatus.BOOKED) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only BOOKED appointments can be rescheduled");
+    }
+
+    LocalDate today = getToday();
+    LocalDate oldDate = appointment.getAppointmentDate();
+    if (oldDate.isBefore(today)) {
+      throw new ApiException(HttpStatus.CONFLICT, "Past appointments cannot be rescheduled");
+    }
+    if (appointment.getRescheduleCount() >= MAX_RESCHEDULE_COUNT) {
+      throw new ApiException(HttpStatus.CONFLICT, "Maximum reschedule limit (2) reached");
+    }
+
+    LocalDate newDate = parseStrictDate(request == null ? null : request.getNewDate(), "newDate");
+    LocalTime newStartTime = parseSlotTime(request == null ? null : request.getNewStartTime(), "newStartTime");
+
+    LocalDate maxAllowedDate = today.plusDays(MAX_RESCHEDULE_ADVANCE_DAYS);
+    if (!newDate.isAfter(today) || newDate.isAfter(maxAllowedDate)) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "newDate must be within (TODAY, TODAY + 14 days]");
+    }
+
+    LocalTime oldStartTime = appointment.getStartTime();
+    if (newDate.equals(oldDate) && newStartTime.equals(oldStartTime)) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "New date and time must differ from current appointment");
+    }
+
+    if (hasConflict(appointment.getDoctor().getId(), newDate, newStartTime)) {
+      throw new ApiException(HttpStatus.CONFLICT, "Doctor already has an appointment in this slot");
+    }
+
+    long daysNotice = ChronoUnit.DAYS.between(today, oldDate);
+    int feePercent = daysNotice >= 3 ? 0 : (daysNotice >= 1 ? 15 : 30);
+    int fee = roundPercentageToThousand(appointment.getConsultationFee(), feePercent);
+
+    appointment.setAppointmentDate(newDate);
+    appointment.setStartTime(newStartTime);
+    appointment.setRescheduleCount(appointment.getRescheduleCount() + 1);
+    appointment.setRescheduleFee(appointment.getRescheduleFee() + fee);
+    Appointment saved = appointmentRepository.save(appointment);
+
+    AppointmentRescheduleHistory historyEntry = new AppointmentRescheduleHistory();
+    historyEntry.setAppointment(saved);
+    historyEntry.setOldDate(oldDate);
+    historyEntry.setOldStartTime(oldStartTime);
+    historyEntry.setNewDate(newDate);
+    historyEntry.setNewStartTime(newStartTime);
+    historyEntry.setRescheduleFee(fee);
+    historyEntry.setExecutedDate(today);
+    historyRepository.save(historyEntry);
+
+    List<AppointmentRescheduleHistory> history =
+        historyRepository.findByAppointmentIdOrderByIdAsc(saved.getId());
+    return new RescheduleAppointmentResponse(saved, fee, history);
+  }
+
+  public List<AppointmentRescheduleHistory> getRescheduleHistory(Long appointmentId) {
+    if (!appointmentRepository.existsById(appointmentId)) {
+      throw new ApiException(HttpStatus.NOT_FOUND, "Appointment not found");
+    }
+    return historyRepository.findByAppointmentIdOrderByIdAsc(appointmentId);
   }
 
   private boolean hasConflict(Long doctorId, LocalDate date, LocalTime startTime) {

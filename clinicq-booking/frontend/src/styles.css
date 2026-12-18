@@ -24,6 +24,13 @@ h1 { color: #0f766e; margin-bottom: 4px; }
   display: flex;
   gap: 10px;
   margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.action-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
 }
 input, select, button {
   padding: 8px 10px;
