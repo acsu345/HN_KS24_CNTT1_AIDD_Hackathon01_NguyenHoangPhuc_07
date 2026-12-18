@@ -92,12 +92,59 @@ Date: Fri, 18 Dec 2026 02:11:25 GMT
 ## 6. Git, phạm vi sửa và build (mục 4.5)
 
 Dán kết quả `git log --oneline`, `git diff --stat <commit đầu> HEAD`, `git status` và `npm run build` (trong `frontend/`). Ghi 1–2 câu nhận xét: có tệp nào bị sửa ngoài phạm vi không.
-`git log --oneline`: 
 
+
+```text
+git log --oneline:
 61c1e56 (HEAD -> main, origin/main) complete appointments, discount and doctor report
 1e510c7 Update UI, date
 5d765c0 hackathon01
 
-```text
+git diff --stat <commit đầu> HEAD
+  .idea/.gitignore                                   |  10 +
+ .idea/dataSources.xml                              |  17 +
+ .idea/data_source_mapping.xml                      |   6 +
+ .idea/misc.xml                                     |   6 +
+ .idea/modules.xml                                  |   8 +
+ .idea/starter-kit.iml                              |   9 +
+ .idea/vcs.xml                                      |   6 +
+ clinicq-booking/SPEC.md                            |  58 +--
+ clinicq-booking/backend/build.gradle               |   3 +-
+ .../gradle/wrapper/gradle-wrapper.properties       |   5 +-
+ .../clinicq/controller/AppointmentController.java  |  38 +-
+ .../com/clinicq/controller/ReportController.java   |  25 +
+ .../main/java/com/clinicq/dto/CheckInRequest.java  |  13 +
+ .../clinicq/dto/CompleteAppointmentRequest.java    |  22 +
+ .../java/com/clinicq/dto/DoctorRevenueSummary.java |  51 +++
+ .../clinicq/dto/RescheduleAppointmentRequest.java  |  22 +
+ .../clinicq/dto/RescheduleAppointmentResponse.java |  30 ++
+ .../com/clinicq/dto/RevenueReportResponse.java     |  51 +++
+ .../clinicq/exception/GlobalExceptionHandler.java  |   6 +
+ .../model/AppointmentRescheduleHistory.java        | 111 +++++
+ .../AppointmentRescheduleHistoryRepository.java    |  10 +
+ .../com/clinicq/service/AppointmentService.java    | 287 +++++++++++-
+ .../src/main/resources/application.properties      |   2 +-
+ .../controller/AppointmentControllerTest.java      | 199 ++++++++
+ .../clinicq/controller/ReportControllerTest.java   |  54 +++
+ .../clinicq/service/AppointmentServiceTest.java    | 506 +++++++++++++++++++++
+ clinicq-booking/database/init.sql                  |  12 +
+ clinicq-booking/frontend/package-lock.json         |   4 +
+ clinicq-booking/frontend/src/App.jsx               | 398 +++++++++++++++-
+ .../frontend/src/api/appointmentsApi.js            |  45 +-
+ clinicq-booking/frontend/src/styles.css            |   7 +
+ submission.md                                      |  45 +-
+ 32 files changed, 2013 insertions(+), 53 deletions(-)
+
+git status:
+Your branch is up to date with 'origin/main'.
+
+Changes not staged for commit:
+  (use "git add <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+        modified:   submission.md
+
+no changes added to commit (use "git add" and/or "git commit -a")
+
+npm run build:
 sau khi chạy lệnh `npm run build` trong thư mục `frontend/`, không có lỗi nào xảy ra, các tệp được build ra thư mục `frontend/dist/` như mong đợi.
 ```
