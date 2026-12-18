@@ -1,0 +1,387 @@
+diff --git a/backend/src/main/java/com/clinicq/controller/AppointmentController.java b/backend/src/main/java/com/clinicq/controller/AppointmentController.java
+index d82efd6..aff6ecb 100644
+--- a/backend/src/main/java/com/clinicq/controller/AppointmentController.java
++++ b/backend/src/main/java/com/clinicq/controller/AppointmentController.java
+@@ -1,6 +1,8 @@
+ package com.clinicq.controller;
+ 
++import com.clinicq.dto.CheckInRequest;
+ import com.clinicq.dto.CreateAppointmentRequest;
++import com.clinicq.dto.RescheduleRequest;
+ import com.clinicq.model.Appointment;
+ import com.clinicq.service.AppointmentService;
+ import java.util.List;
+@@ -21,8 +23,14 @@ public class AppointmentController {
+   @GetMapping
+   public Map<String, List<Appointment>> listAppointments(
+       @RequestParam(required = false) String status,
+-      @RequestParam(required = false) String patient) {
+-    return Map.of("appointments", appointmentService.listAppointments(status, patient));
++      @RequestParam(required = false) String patient,
++      @RequestParam(required = false) String specialty) {
++    return Map.of("appointments", appointmentService.listAppointments(status, patient, specialty));
++  }
++
++  @GetMapping("/{id}")
++  public Map<String, Object> getAppointmentDetail(@PathVariable Long id) {
++    return appointmentService.getAppointmentDetail(id);
+   }
+ 
+   @PostMapping
+@@ -30,4 +38,19 @@ public class AppointmentController {
+     Appointment created = appointmentService.createAppointment(request);
+     return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("appointment", created));
+   }
++
++  @PostMapping("/{id}/check-in")
++  public Map<String, Appointment> checkIn(
++      @PathVariable Long id,
++      @RequestBody(required = false) CheckInRequest request) {
++    return Map.of("appointment", appointmentService.checkIn(id, request));
++  }
++
++  @PostMapping("/{id}/reschedule")
++  public Map<String, Object> reschedule(
++      @PathVariable Long id,
++      @RequestBody(required = false) RescheduleRequest request) {
++    return appointmentService.rescheduleAppointment(id, request);
++  }
++
+ }
+diff --git a/backend/src/main/java/com/clinicq/dto/CheckInRequest.java b/backend/src/main/java/com/clinicq/dto/CheckInRequest.java
+new file mode 100644
+index 0000000..2480680
+--- /dev/null
++++ b/backend/src/main/java/com/clinicq/dto/CheckInRequest.java
+@@ -0,0 +1,8 @@
++package com.clinicq.dto;
++
++public class CheckInRequest {
++  private String arrivalTime;
++
++  public String getArrivalTime() { return arrivalTime; }
++  public void setArrivalTime(String arrivalTime) { this.arrivalTime = arrivalTime; }
++}
+diff --git a/backend/src/main/java/com/clinicq/dto/RescheduleRequest.java b/backend/src/main/java/com/clinicq/dto/RescheduleRequest.java
+new file mode 100644
+index 0000000..7b42ebf
+--- /dev/null
++++ b/backend/src/main/java/com/clinicq/dto/RescheduleRequest.java
+@@ -0,0 +1,12 @@
++package com.clinicq.dto;
++
++public class RescheduleRequest {
++  private String newDate;
++  private String newStartTime;
++
++  public String getNewDate() { return newDate; }
++  public void setNewDate(String newDate) { this.newDate = newDate; }
++
++  public String getNewStartTime() { return newStartTime; }
++  public void setNewStartTime(String newStartTime) { this.newStartTime = newStartTime; }
++}
+diff --git a/backend/src/main/java/com/clinicq/model/RescheduleLog.java b/backend/src/main/java/com/clinicq/model/RescheduleLog.java
+new file mode 100644
+index 0000000..72c0424
+--- /dev/null
++++ b/backend/src/main/java/com/clinicq/model/RescheduleLog.java
+@@ -0,0 +1,61 @@
++package com.clinicq.model;
++
++import com.fasterxml.jackson.annotation.JsonFormat;
++import jakarta.persistence.*;
++import java.time.LocalDate;
++import java.time.LocalTime;
++
++@Entity
++@Table(name = "reschedule_logs")
++public class RescheduleLog {
++  @Id
++  @GeneratedValue(strategy = GenerationType.IDENTITY)
++  private Long id;
++
++  @Column(name = "appointment_id", nullable = false)
++  private Long appointmentId;
++
++  @Column(name = "old_date", nullable = false)
++  private LocalDate oldDate;
++
++  @JsonFormat(pattern = "HH:mm")
++  @Column(name = "old_start_time", nullable = false)
++  private LocalTime oldStartTime;
++
++  @Column(name = "new_date", nullable = false)
++  private LocalDate newDate;
++
++  @JsonFormat(pattern = "HH:mm")
++  @Column(name = "new_start_time", nullable = false)
++  private LocalTime newStartTime;
++
++  @Column(nullable = false)
++  private int fee;
++
++  @Column(name = "created_at", nullable = false)
++  private LocalDate createdAt;
++
++  public Long getId() { return id; }
++  public void setId(Long id) { this.id = id; }
++
++  public Long getAppointmentId() { return appointmentId; }
++  public void setAppointmentId(Long appointmentId) { this.appointmentId = appointmentId; }
++
++  public LocalDate getOldDate() { return oldDate; }
++  public void setOldDate(LocalDate oldDate) { this.oldDate = oldDate; }
++
++  public LocalTime getOldStartTime() { return oldStartTime; }
++  public void setOldStartTime(LocalTime oldStartTime) { this.oldStartTime = oldStartTime; }
++
++  public LocalDate getNewDate() { return newDate; }
++  public void setNewDate(LocalDate newDate) { this.newDate = newDate; }
++
++  public LocalTime getNewStartTime() { return newStartTime; }
++  public void setNewStartTime(LocalTime newStartTime) { this.newStartTime = newStartTime; }
++
++  public int getFee() { return fee; }
++  public void setFee(int fee) { this.fee = fee; }
++
++  public LocalDate getCreatedAt() { return createdAt; }
++  public void setCreatedAt(LocalDate createdAt) { this.createdAt = createdAt; }
++}
+diff --git a/backend/src/main/java/com/clinicq/repository/AppointmentRepository.java b/backend/src/main/java/com/clinicq/repository/AppointmentRepository.java
+index 8f9eed2..c2d0de4 100644
+--- a/backend/src/main/java/com/clinicq/repository/AppointmentRepository.java
++++ b/backend/src/main/java/com/clinicq/repository/AppointmentRepository.java
+@@ -12,4 +12,7 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long>
+ 
+   List<Appointment> findByDoctorIdAndAppointmentDateAndStartTimeAndStatusIn(
+       Long doctorId, LocalDate appointmentDate, LocalTime startTime, List<AppointmentStatus> statuses);
++
++  List<Appointment> findByDoctorIdAndAppointmentDateAndStartTime(
++      Long doctorId, LocalDate appointmentDate, LocalTime startTime);
+ }
+diff --git a/backend/src/main/java/com/clinicq/repository/RescheduleLogRepository.java b/backend/src/main/java/com/clinicq/repository/RescheduleLogRepository.java
+new file mode 100644
+index 0000000..0821358
+--- /dev/null
++++ b/backend/src/main/java/com/clinicq/repository/RescheduleLogRepository.java
+@@ -0,0 +1,9 @@
++package com.clinicq.repository;
++
++import com.clinicq.model.RescheduleLog;
++import java.util.List;
++import org.springframework.data.jpa.repository.JpaRepository;
++
++public interface RescheduleLogRepository extends JpaRepository<RescheduleLog, Long> {
++  List<RescheduleLog> findByAppointmentIdOrderByIdAsc(Long appointmentId);
++}
+diff --git a/backend/src/main/java/com/clinicq/service/AppointmentService.java b/backend/src/main/java/com/clinicq/service/AppointmentService.java
+index 0326c39..863c8b6 100644
+--- a/backend/src/main/java/com/clinicq/service/AppointmentService.java
++++ b/backend/src/main/java/com/clinicq/service/AppointmentService.java
+@@ -1,19 +1,28 @@
+ package com.clinicq.service;
+ 
++import com.clinicq.dto.CheckInRequest;
+ import com.clinicq.dto.CreateAppointmentRequest;
++import com.clinicq.dto.RescheduleRequest;
+ import com.clinicq.exception.ApiException;
+ import com.clinicq.model.Appointment;
+ import com.clinicq.model.AppointmentStatus;
+ import com.clinicq.model.Doctor;
++import com.clinicq.model.RescheduleLog;
++import com.clinicq.model.Specialty;
+ import com.clinicq.repository.AppointmentRepository;
+ import com.clinicq.repository.DoctorRepository;
++import com.clinicq.repository.RescheduleLogRepository;
+ import java.time.LocalDate;
+ import java.time.LocalTime;
+ import java.time.format.DateTimeParseException;
++import java.time.temporal.ChronoUnit;
+ import java.util.List;
++import java.util.Locale;
++import java.util.Map;
+ import org.springframework.beans.factory.annotation.Value;
+ import org.springframework.http.HttpStatus;
+ import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
+ 
+ @Service
+ public class AppointmentService {
+@@ -21,20 +30,28 @@ public class AppointmentService {
+   public static final LocalTime MORNING_LAST_SLOT = LocalTime.of(11, 30);
+   public static final LocalTime AFTERNOON_FIRST_SLOT = LocalTime.of(13, 30);
+   public static final LocalTime AFTERNOON_LAST_SLOT = LocalTime.of(16, 30);
++  public static final int MAX_RESCHEDULE_COUNT = 2;
++  public static final int MAX_DAYS_AHEAD = 14;
++  public static final int FREE_NOTICE_DAYS = 3;
++  public static final int SHORT_NOTICE_PERCENT = 15;
++  public static final int SAME_DAY_PERCENT = 30;
+   /** Every status except CANCELLED keeps the doctor's slot. */
+   private static final List<AppointmentStatus> SLOT_HOLDING_STATUSES =
+       List.of(AppointmentStatus.BOOKED, AppointmentStatus.CHECKED_IN, AppointmentStatus.COMPLETED);
+ 
+   private final AppointmentRepository appointmentRepository;
+   private final DoctorRepository doctorRepository;
++  private final RescheduleLogRepository rescheduleLogRepository;
+   private final String configuredToday;
+ 
+   public AppointmentService(
+       AppointmentRepository appointmentRepository,
+       DoctorRepository doctorRepository,
++      RescheduleLogRepository rescheduleLogRepository,
+       @Value("${clinicq.today:2026-12-23}") String configuredToday) {
+     this.appointmentRepository = appointmentRepository;
+     this.doctorRepository = doctorRepository;
++    this.rescheduleLogRepository = rescheduleLogRepository;
+     this.configuredToday = configuredToday;
+   }
+ 
+@@ -82,7 +99,7 @@ public class AppointmentService {
+     return doctorRepository.findAllByOrderByIdAsc();
+   }
+ 
+-  public List<Appointment> listAppointments(String statusFilter, String patientFilter) {
++  public List<Appointment> listAppointments(String statusFilter, String patientFilter, String specialtyFilter) {
+     AppointmentStatus status = null;
+     if (statusFilter != null && !statusFilter.isEmpty()) {
+       try {
+@@ -91,24 +108,49 @@ public class AppointmentService {
+         throw new ApiException(HttpStatus.BAD_REQUEST, "Invalid status filter");
+       }
+     }
++    Specialty specialty = null;
++    if (specialtyFilter != null && !specialtyFilter.isEmpty()) {
++      try {
++        specialty = Specialty.valueOf(specialtyFilter);
++      } catch (IllegalArgumentException ex) {
++        throw new ApiException(HttpStatus.BAD_REQUEST, "Invalid specialty filter");
++      }
++    }
++    String keyword = patientFilter == null ? "" : patientFilter.trim().toLowerCase(Locale.ROOT);
+ 
+     List<Appointment> appointments = appointmentRepository.findAllByOrderByIdAsc();
+     if (status != null) {
+       final AppointmentStatus targetStatus = status;
+       appointments = appointments.stream().filter(a -> a.getStatus() == targetStatus).toList();
+     }
+-    if (patientFilter != null && !patientFilter.isEmpty()) {
++    if (!keyword.isEmpty()) {
+       appointments = appointments.stream()
+-          .filter(a -> a.getPatientName().contains(patientFilter))
++          .filter(a -> a.getPatientName().toLowerCase(Locale.ROOT).contains(keyword))
+           .toList();
+     }
++    if (specialty != null) {
++      final Specialty targetSpecialty = specialty;
++      appointments = appointments.stream().filter(a -> a.getDoctor().getSpecialty() == targetSpecialty).toList();
++    }
+     return appointments;
+   }
+ 
+-  private boolean hasConflict(Long doctorId, LocalDate date, LocalTime startTime) {
+-    return !appointmentRepository
++  private Appointment findAppointment(Long appointmentId) {
++    return appointmentRepository.findById(appointmentId)
++        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Appointment not found"));
++  }
++
++  public Map<String, Object> getAppointmentDetail(Long appointmentId) {
++    Appointment appointment = findAppointment(appointmentId);
++    List<RescheduleLog> history = rescheduleLogRepository.findByAppointmentIdOrderByIdAsc(appointmentId);
++    return Map.of("appointment", appointment, "history", history);
++  }
++
++  private boolean hasConflict(Long doctorId, Long ignoredAppointmentId, LocalDate date, LocalTime startTime) {
++    return appointmentRepository
+         .findByDoctorIdAndAppointmentDateAndStartTimeAndStatusIn(doctorId, date, startTime, SLOT_HOLDING_STATUSES)
+-        .isEmpty();
++        .stream()
++        .anyMatch(other -> !other.getId().equals(ignoredAppointmentId));
+   }
+ 
+   public Appointment createAppointment(CreateAppointmentRequest request) {
+@@ -125,7 +167,7 @@ public class AppointmentService {
+     if (appointmentDate.isBefore(getToday())) {
+       throw new ApiException(HttpStatus.BAD_REQUEST, "appointmentDate cannot be in the past");
+     }
+-    if (hasConflict(doctor.getId(), appointmentDate, startTime)) {
++    if (hasConflict(doctor.getId(), -1L, appointmentDate, startTime)) {
+       throw new ApiException(HttpStatus.CONFLICT, "Doctor already has an appointment in this slot");
+     }
+ 
+@@ -138,4 +180,75 @@ public class AppointmentService {
+     appointment.setStatus(AppointmentStatus.BOOKED);
+     return appointmentRepository.save(appointment);
+   }
++
++  public Appointment checkIn(Long appointmentId, CheckInRequest request) {
++    Appointment appointment = findAppointment(appointmentId);
++    if (appointment.getStatus() != AppointmentStatus.BOOKED) {
++      throw new ApiException(HttpStatus.CONFLICT, "Only BOOKED appointments can be checked in");
++    }
++    if (!appointment.getAppointmentDate().equals(getToday())) {
++      throw new ApiException(HttpStatus.CONFLICT, "Check-in is only allowed on the appointment date");
++    }
++    LocalTime arrivalTime = parseClockTime(request != null ? request.getArrivalTime() : null, "arrivalTime");
++    appointment.setArrivalTime(arrivalTime);
++    appointment.setStatus(AppointmentStatus.CHECKED_IN);
++    return appointmentRepository.save(appointment);
++  }
++
++  @Transactional
++  public Map<String, Object> rescheduleAppointment(Long appointmentId, RescheduleRequest request) {
++    Appointment appointment = findAppointment(appointmentId);
++    if (appointment.getStatus() != AppointmentStatus.BOOKED) {
++      throw new ApiException(HttpStatus.CONFLICT, "Only BOOKED appointments can be rescheduled");
++    }
++    LocalDate today = getToday();
++    LocalDate oldDate = appointment.getAppointmentDate();
++    LocalTime oldStartTime = appointment.getStartTime();
++    if (oldDate.isBefore(today)) {
++      throw new ApiException(HttpStatus.CONFLICT, "The appointment date has already passed");
++    }
++    LocalDate newDate = parseStrictDate(request != null ? request.getNewDate() : null, "newDate");
++    LocalTime newStartTime = parseSlotTime(request != null ? request.getNewStartTime() : null, "newStartTime");
++    if (!newDate.isAfter(today)) {
++      throw new ApiException(HttpStatus.BAD_REQUEST, "newDate must be after today");
++    }
++    if (newDate.isAfter(today.plusDays(MAX_DAYS_AHEAD))) {
++      throw new ApiException(HttpStatus.BAD_REQUEST, "newDate must be at most 14 days after today");
++    }
++    if (newDate.equals(oldDate) && newStartTime.equals(oldStartTime)) {
++      throw new ApiException(HttpStatus.BAD_REQUEST, "New date and time are the same as the current ones");
++    }
++    if (appointment.getRescheduleCount() > MAX_RESCHEDULE_COUNT) {
++      throw new ApiException(HttpStatus.CONFLICT, "Maximum reschedule limit (2) reached");
++    }
++    Long doctorId = appointment.getDoctor().getId();
++    boolean slotTaken = appointmentRepository
++        .findByDoctorIdAndAppointmentDateAndStartTime(doctorId, newDate, newStartTime).stream()
++        .anyMatch(other -> !other.getId().equals(appointment.getId()));
++    if (slotTaken) {
++      throw new ApiException(HttpStatus.CONFLICT, "Doctor already has an appointment in the new slot");
++    }
++
++    long noticeDays = ChronoUnit.DAYS.between(today, oldDate);
++    int percent = noticeDays >= FREE_NOTICE_DAYS ? 0 : noticeDays >= 1 ? SHORT_NOTICE_PERCENT : SAME_DAY_PERCENT;
++    int fee = appointment.getConsultationFee() * percent / 100 / 1000 * 1000;
++    appointment.setAppointmentDate(newDate);
++    appointment.setStartTime(newStartTime);
++    appointment.setRescheduleCount(appointment.getRescheduleCount() + 1);
++    appointment.setRescheduleFee(appointment.getRescheduleFee() + fee);
++    Appointment saved = appointmentRepository.save(appointment);
++
++    RescheduleLog log = new RescheduleLog();
++    log.setAppointmentId(appointmentId);
++    log.setOldDate(oldDate);
++    log.setOldStartTime(oldStartTime);
++    log.setNewDate(newDate);
++    log.setNewStartTime(newStartTime);
++    log.setFee(fee);
++    log.setCreatedAt(today);
++    rescheduleLogRepository.save(log);
++
++    List<RescheduleLog> history = rescheduleLogRepository.findByAppointmentIdOrderByIdAsc(appointmentId);
++    return Map.of("appointment", saved, "fee", fee, "history", history);
++  }
+ }
