@@ -3,7 +3,7 @@
 - **Mã đề:** 07
 - **Họ và tên:** Nguyến Hoàng Phúc
 - **Lớp:** CNTT1
-- **Link repository GitHub:** 
+- **Link repository GitHub:** https://github.com/acsu345/HN_KS24_CNTT1_AIDD_Hackathon01_NguyenHoangPhuc_07
 - **Hệ điều hành:** (Windows / macOS)
 - **Phiên bản Java, Node.js:**
 
@@ -14,7 +14,11 @@
 Ghi đường dẫn các tệp quy ước dự án, đặc tả và kế hoạch trong repository (giảng viên chấm trực tiếp trên các tệp này). Ghi rõ tệp và mục chứa quyết định của bạn về trường hợp bệnh nhân đến trễ quá 15 phút (mục 4.3):
 
 ```text
-(Ghi tại đây)
+clinicq-booking/AGENT_RULES.md — quy ước dự án.
+clinicq-booking/SPEC.md — đặc tả mục 4.1, phần “Quy tắc tự quyết khi check-in trễ > 15 phút”.
+clinicq-booking/PLAN.md — kế hoạch triển khai và kiểm chứng mục 4.1–4.3.
+
+Quyết định khi bệnh nhân đến trễ quá 15 phút: từ chối check-in với HTTP 400; giữ lịch ở trạng thái BOOKED, không phát sinh phí và không tự động huỷ. Lễ tân thông báo bệnh nhân đã quá thời gian ân hạn và hướng dẫn đặt lịch khám mới.
 ```
 
 ---
@@ -38,11 +42,18 @@ GET http://localhost:8080/api/health
 Ghi các ca: báo trước từ 3 ngày, báo trước 1–2 ngày (có làm tròn), đổi đúng ngày hẹn, trùng khung giờ bác sĩ, đổi vào khung giờ của lịch đã huỷ, đổi lần 3, ngày hoặc giờ mới sai, lịch đã qua, xem lịch sử.
 
 ```shell
-(Lệnh hoặc thao tác đã chạy)
+curl.exe -i -X POST http://localhost:8080/api/appointments/5/reschedule -H "Content-Type: application/json" -d '{\"newDate\":\"2027-01-06\",\"newStartTime\":\"10:00\"}'              
 ```
 
 ```text
-(Kết quả)
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Content-Type: application/json
+Transfer-Encoding: chunked
+Date: Fri, 18 Dec 2026 02:16:37 GMT
+
+{"appointment":{"id":5,"doctor":{"id":4,"name":"Pham Thu Trang","specialty":"PEDIATRICS","consultationFee":230000},"patientName":"Do Thanh Tam","appointmentDate":"2027-01-06","startTime":"10:00","consultationFee":230000,"status":"BOOKED","rescheduleCount":1,"rescheduleFee":0,"arrivalTime":null,"serviceFee":0,"discountCode":null,"discountAmount":0,"totalAmount":0,"completedDate":null},"fee":0,"history":[{"id":1,"appointmentId":5,"oldDate":"2026-12-26","oldStartTime":"10:00","newDate":"2027-01-06","newStartTime":"10:00","rescheduleFee":0,"executedDate":"2026-12-23"}]}
 ```
 
 ---
@@ -81,7 +92,12 @@ Date: Fri, 18 Dec 2026 02:11:25 GMT
 ## 6. Git, phạm vi sửa và build (mục 4.5)
 
 Dán kết quả `git log --oneline`, `git diff --stat <commit đầu> HEAD`, `git status` và `npm run build` (trong `frontend/`). Ghi 1–2 câu nhận xét: có tệp nào bị sửa ngoài phạm vi không.
+`git log --oneline`: 
+
+61c1e56 (HEAD -> main, origin/main) complete appointments, discount and doctor report
+1e510c7 Update UI, date
+5d765c0 hackathon01
 
 ```text
-(Dán kết quả tại đây)
+sau khi chạy lệnh `npm run build` trong thư mục `frontend/`, không có lỗi nào xảy ra, các tệp được build ra thư mục `frontend/dist/` như mong đợi.
 ```
