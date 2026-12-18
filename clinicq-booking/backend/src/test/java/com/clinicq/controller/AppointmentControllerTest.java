@@ -162,4 +162,38 @@ class AppointmentControllerTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.history[0].rescheduleFee").value(35000));
   }
+
+  @Test
+  void completeAppointment_returnsCompletedPayload() throws Exception {
+    Doctor doc = new Doctor();
+    doc.setId(2L);
+    doc.setName("Tran Van Hung");
+    doc.setSpecialty(Specialty.GENERAL);
+    doc.setConsultationFee(185000);
+
+    Appointment completed = new Appointment();
+    completed.setId(9L);
+    completed.setDoctor(doc);
+    completed.setPatientName("Hoang Gia Bao");
+    completed.setAppointmentDate(LocalDate.of(2026, 12, 23));
+    completed.setStartTime(LocalTime.of(13, 30));
+    completed.setArrivalTime(LocalTime.of(13, 25));
+    completed.setConsultationFee(185000);
+    completed.setServiceFee(120000);
+    completed.setDiscountCode("HEALTH10");
+    completed.setDiscountAmount(31000);
+    completed.setTotalAmount(274000);
+    completed.setCompletedDate(LocalDate.of(2026, 12, 23));
+    completed.setStatus(AppointmentStatus.COMPLETED);
+
+    when(appointmentService.completeAppointment(eq(9L), any())).thenReturn(completed);
+
+    mockMvc.perform(post("/api/appointments/9/complete")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"serviceFee\":120000,\"discountCode\":\"HEALTH10\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.appointment.status").value("COMPLETED"))
+        .andExpect(jsonPath("$.appointment.discountAmount").value(31000))
+        .andExpect(jsonPath("$.appointment.totalAmount").value(274000));
+  }
 }

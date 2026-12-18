@@ -121,33 +121,39 @@
 - **Kiểm tra hợp lệ**:
   - Không tìm thấy `id` -> `404 Not Found`.
   - Trạng thái hiện tại khác `CHECKED_IN` (VD: `BOOKED`, `COMPLETED`, `CANCELLED`) -> `409 Conflict` (`{"error": "Only CHECKED_IN appointments can be completed"}`).
-  - `serviceFee`: bắt buộc không `null` và `>= 0` (sai kiểu JSON hoặc `< 0` -> `400 Bad Request`).
-  - `discountCode`:
-    - `null` hoặc chuỗi rỗng sau `trim()` -> không áp mã (`discountCode = null`, `discountAmount = 0`).
-    - Nếu có nhập sau `trim()`: chỉ chấp nhận `"HEALTH10"`. Bất kỳ mã nào khác -> `400 Bad Request` (`{"error": "Invalid discount code"}`).
+  - `serviceFee`: tuỳ chọn (mặc định `0` nếu bỏ trống/`null`), phải là số nguyên `>= 0` (sai kiểu, số thập phân hoặc `< 0` -> `400 Bad Request`).
+  - `discountCode`: tuỳ chọn.
+    - `null` hoặc chuỗi rỗng `""` -> không áp mã (`discountCode = null`, `discountAmount = 0`).
+    - Nếu có truyền giá trị khác rỗng: chỉ khớp chính xác `"HEALTH10"` (không trim, phân biệt hoa/thường). Bất kỳ giá trị nào khác -> `400 Bad Request` (`{"error": "Invalid discount code"}`).
 - **Công thức tính tiền**:
   - `discountBase = consultationFee + serviceFee` (**`HEALTH10` không tính trên `reschedule_fee`**).
   - Nếu `discountCode` là `"HEALTH10"`:
     - `rawDiscount = roundToThousand(discountBase * 10%)`.
     - `discountAmount = Math.min(rawDiscount, 50000)` (trần tối đa `50,000 VND`).
   - Ngược lại: `discountAmount = 0`.
-  - `totalAmount = consultationFee + serviceFee - discountAmount + rescheduleFee`.
+  - `totalAmount = consultationFee + rescheduleFee + serviceFee - discountAmount`.
   - Kiểm chứng với `init.sql`:
     - Row `#14`: `(185,000 + 120,000) * 10% = 30,500 -> 31,000`; `total = 305,000 - 31,000 = 274,000`.
     - Row `#16`: `(230,000 + 400,000) * 10% = 63,000 -> trần 50,000`; `total = 630,000 - 50,000 = 580,000`.
     - Row `#17`: `consultation 320,000 + reschedule 48,000 = 368,000`.
 - **Cập nhật khi thành công (`200 OK`)**:
   - `status = COMPLETED`, `serviceFee`, `discountCode`, `discountAmount`, `totalAmount`, `completedDate = getToday()`.
+  - Sau khi `COMPLETED`, mọi yêu cầu check-in hoặc đổi lịch tiếp theo trả `409 Conflict`.
   - Trả về `{"appointment": ...}`.
 
-### 2. Báo cáo doanh thu theo khoảng ngày
+### 2. Báo cáo doanh thu theo bác sĩ trong khoảng ngày
 - **Endpoint**: `GET /api/reports/revenue?from=YYYY-MM-DD&to=YYYY-MM-DD`
 - **Kiểm tra hợp lệ**:
   - `from` và `to` bắt buộc có mặt và đúng định dạng `YYYY-MM-DD` (`parseStrictDate`) -> thiếu hoặc sai -> `400 Bad Request`.
   - `from.isAfter(to)` -> `400 Bad Request` (`{"error": "from date must not be after to date"}`).
 - **Nghiệp vụ**:
-  - Lọc các lịch có `status == COMPLETED` và `completedDate` nằm trong `[from, to]` (bao gồm cả hai đầu mút).
-  - Trả `200 OK` gồm: `from`, `to`, `completedCount`, `totalConsultationFee`, `totalServiceFee`, `totalRescheduleFee`, `totalDiscountAmount`, `totalRevenue`, `appointments`.
+  - Trả đủ **tất cả bác sĩ** sắp xếp theo `id` tăng dần (không xếp hạng theo doanh thu).
+  - Với mỗi bác sĩ:
+    - `completedCount`: số lịch `COMPLETED` có `completedDate` nằm trong `[from, to]`.
+    - `cancelledCount`: số lịch `CANCELLED` có `appointmentDate` nằm trong `[from, to]`.
+    - `totalRevenue`: tổng `totalAmount` của các lịch `COMPLETED` trong `[from, to]`.
+    - Bỏ qua `BOOKED` và `CHECKED_IN`.
+  - Trả `200 OK` gồm: `from`, `to`, `completedCount`, `cancelledCount`, `totalRevenue`, `doctors` (`[{ doctorId, doctorName, specialty, completedCount, cancelledCount, totalRevenue }]`).
 
 ---
 

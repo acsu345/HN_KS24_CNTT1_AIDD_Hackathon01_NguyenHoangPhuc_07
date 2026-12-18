@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import {
   checkInAppointment,
+  completeAppointment,
   createAppointment,
   fetchAppointments,
   fetchDoctors,
   fetchHealth,
   fetchRescheduleHistory,
+  fetchRevenueReport,
   rescheduleAppointment,
 } from "./api/appointmentsApi";
 
@@ -49,10 +51,14 @@ export default function App() {
   const [arrivalTime, setArrivalTime] = useState("");
   const [rescheduleTarget, setRescheduleTarget] = useState(null);
   const [rescheduleForm, setRescheduleForm] = useState({ newDate: "", newStartTime: "08:00" });
+  const [completeTarget, setCompleteTarget] = useState(null);
+  const [completeForm, setCompleteForm] = useState({ serviceFee: "0", discountCode: "" });
   const [historyTargetId, setHistoryTargetId] = useState(
     () => window.localStorage.getItem(HISTORY_STORAGE_KEY) || ""
   );
   const [historyItems, setHistoryItems] = useState([]);
+  const [reportRange, setReportRange] = useState({ from: "2026-12-01", to: "2026-12-31" });
+  const [report, setReport] = useState(null);
 
   async function refreshList(nextFilters = filters) {
     try {
@@ -79,8 +85,18 @@ export default function App() {
     }
   }
 
+  async function loadReport(range = reportRange) {
+    try {
+      const data = await fetchRevenueReport(range.from, range.to);
+      setReport(data);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
   useEffect(() => {
     refreshList();
+    loadReport();
     fetchDoctors()
       .then((data) => setDoctors(data.doctors))
       .catch((err) => setBanner({ type: "err", text: err.message }));
@@ -110,6 +126,7 @@ export default function App() {
 
   function openCheckIn(appointment) {
     setRescheduleTarget(null);
+    setCompleteTarget(null);
     setCheckInTarget(appointment);
     setArrivalTime(appointment.startTime || "");
   }
@@ -133,6 +150,7 @@ export default function App() {
 
   function openReschedule(appointment) {
     setCheckInTarget(null);
+    setCompleteTarget(null);
     setRescheduleTarget(appointment);
     setRescheduleForm({
       newDate: appointment.appointmentDate || "",
@@ -158,6 +176,44 @@ export default function App() {
     } catch (err) {
       setBanner({ type: "err", text: err.message });
     }
+  }
+
+  function openComplete(appointment) {
+    setCheckInTarget(null);
+    setRescheduleTarget(null);
+    setCompleteTarget(appointment);
+    setCompleteForm({ serviceFee: "0", discountCode: "" });
+  }
+
+  async function handleCompleteSubmit(event) {
+    event.preventDefault();
+    if (!completeTarget) return;
+    const rawFee = completeForm.serviceFee;
+    let parsedServiceFee = 0;
+    if (rawFee !== "") {
+      parsedServiceFee = /^-?\d+$/.test(rawFee) ? Number(rawFee) : rawFee;
+    }
+    const payload = {
+      serviceFee: parsedServiceFee,
+      discountCode: completeForm.discountCode === "" ? null : completeForm.discountCode,
+    };
+    try {
+      const data = await completeAppointment(completeTarget.id, payload);
+      const done = data.appointment;
+      setBanner({
+        type: "ok",
+        text: `Đã hoàn tất lịch #${done.id} · Giảm giá: ${money(done.discountAmount)} · Tổng thu: ${money(done.totalAmount)}`,
+      });
+      setCompleteTarget(null);
+      await Promise.all([refreshList(), loadReport()]);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  function handleReportSubmit(event) {
+    event.preventDefault();
+    loadReport(reportRange);
   }
 
   function closeHistory() {
@@ -264,6 +320,39 @@ export default function App() {
         </div>
       )}
 
+      {completeTarget && (
+        <div className="card">
+          <h3>
+            Hoàn tất khám · Lịch #{completeTarget.id} · {completeTarget.patientName} (Phí khám:{" "}
+            {money(completeTarget.consultationFee)}, Phí đổi lịch: {money(completeTarget.rescheduleFee)})
+          </h3>
+          <form className="action-row" onSubmit={handleCompleteSubmit}>
+            <label>
+              Phí dịch vụ (VND){" "}
+              <input
+                type="text"
+                placeholder="0"
+                value={completeForm.serviceFee}
+                onChange={(e) => setCompleteForm({ ...completeForm, serviceFee: e.target.value })}
+              />
+            </label>
+            <label>
+              Mã giảm giá{" "}
+              <input
+                type="text"
+                placeholder="HEALTH10"
+                value={completeForm.discountCode}
+                onChange={(e) => setCompleteForm({ ...completeForm, discountCode: e.target.value })}
+              />
+            </label>
+            <button type="submit">Xác nhận Hoàn tất</button>
+            <button type="button" className="secondary" onClick={() => setCompleteTarget(null)}>
+              Huỷ
+            </button>
+          </form>
+        </div>
+      )}
+
       {historyTargetId && (
         <div className="card">
           <div className="action-row" style={{ justifyContent: "space-between", marginBottom: "8px" }}>
@@ -337,6 +426,7 @@ export default function App() {
               <th>Giờ đến</th>
               <th>Phí khám</th>
               <th>Đổi lịch</th>
+              <th>Tổng tiền</th>
               <th>Trạng thái</th>
               <th>Thao tác</th>
             </tr>
@@ -357,6 +447,7 @@ export default function App() {
                     ? `${appointment.rescheduleCount}/2 (${money(appointment.rescheduleFee)})`
                     : "0/2"}
                 </td>
+                <td>{appointment.status === "COMPLETED" ? money(appointment.totalAmount) : "-"}</td>
                 <td>{STATUS_LABELS[appointment.status] || appointment.status}</td>
                 <td>
                   <div className="action-row">
@@ -370,6 +461,11 @@ export default function App() {
                         </button>
                       </>
                     )}
+                    {appointment.status === "CHECKED_IN" && (
+                      <button type="button" onClick={() => openComplete(appointment)}>
+                        Hoàn tất
+                      </button>
+                    )}
                     <button type="button" className="secondary" onClick={() => loadHistory(appointment.id)}>
                       Lịch sử
                     </button>
@@ -379,6 +475,61 @@ export default function App() {
             ))}
           </tbody>
         </table>
+      </div>
+
+      <div className="card">
+        <h3>Báo cáo theo bác sĩ</h3>
+        <form className="action-row" style={{ marginBottom: "12px" }} onSubmit={handleReportSubmit}>
+          <label>
+            Từ ngày{" "}
+            <input
+              type="date"
+              value={reportRange.from}
+              onChange={(e) => setReportRange({ ...reportRange, from: e.target.value })}
+            />
+          </label>
+          <label>
+            Đến ngày{" "}
+            <input
+              type="date"
+              value={reportRange.to}
+              onChange={(e) => setReportRange({ ...reportRange, to: e.target.value })}
+            />
+          </label>
+          <button type="submit">Xem báo cáo</button>
+        </form>
+        {report && (
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Bác sĩ</th>
+                <th>Chuyên khoa</th>
+                <th>Khám xong (COMPLETED)</th>
+                <th>Đã huỷ (CANCELLED)</th>
+                <th>Doanh thu</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.doctors.map((row) => (
+                <tr key={row.doctorId}>
+                  <td>{row.doctorId}</td>
+                  <td>{row.doctorName}</td>
+                  <td>{row.specialty}</td>
+                  <td>{row.completedCount}</td>
+                  <td>{row.cancelledCount}</td>
+                  <td>{money(row.totalRevenue)}</td>
+                </tr>
+              ))}
+              <tr>
+                <th colSpan="3">Tổng cộng ({report.from} → {report.to})</th>
+                <th>{report.completedCount}</th>
+                <th>{report.cancelledCount}</th>
+                <th>{money(report.totalRevenue)}</th>
+              </tr>
+            </tbody>
+          </table>
+        )}
       </div>
     </div>
   );

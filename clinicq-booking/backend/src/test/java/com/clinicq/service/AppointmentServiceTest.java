@@ -6,9 +6,11 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 import com.clinicq.dto.CheckInRequest;
+import com.clinicq.dto.CompleteAppointmentRequest;
 import com.clinicq.dto.CreateAppointmentRequest;
 import com.clinicq.dto.RescheduleAppointmentRequest;
 import com.clinicq.dto.RescheduleAppointmentResponse;
+import com.clinicq.dto.RevenueReportResponse;
 import com.clinicq.exception.ApiException;
 import com.clinicq.model.Appointment;
 import com.clinicq.model.AppointmentRescheduleHistory;
@@ -312,6 +314,175 @@ class AppointmentServiceTest {
             LocalDate.of(2026, 12, 24), LocalTime.of(9, 0), AppointmentStatus.BOOKED)));
     assertEquals(HttpStatus.CONFLICT,
         assertThrows(ApiException.class, () -> service.rescheduleAppointment(11L, conflictTarget)).getStatus());
+  }
+
+  @Test
+  void completeAppointment_calculatesTotalsAndEnforcesHealth10AndBlocksPostComplete() {
+    // 1) Without discountCode & omitted serviceFee -> defaults to 0
+    Appointment checkedIn1 = buildAppointment(3L, pediatricsDoctor, "Le Hoang Nam",
+        LocalDate.of(2026, 12, 23), LocalTime.of(8, 30), AppointmentStatus.CHECKED_IN);
+    when(appointmentRepository.findById(3L)).thenReturn(Optional.of(checkedIn1));
+    when(appointmentRepository.save(any(Appointment.class))).thenAnswer(inv -> inv.getArgument(0));
+
+    Appointment done1 = service.completeAppointment(3L, null);
+    assertEquals(AppointmentStatus.COMPLETED, done1.getStatus());
+    assertEquals(0, done1.getServiceFee());
+    assertNull(done1.getDiscountCode());
+    assertEquals(0, done1.getDiscountAmount());
+    assertEquals(200000, done1.getTotalAmount());
+    assertEquals(LocalDate.of(2026, 12, 23), done1.getCompletedDate());
+
+    // After COMPLETED -> check-in and reschedule blocked with 409
+    CheckInRequest checkInReq = new CheckInRequest();
+    checkInReq.setArrivalTime("08:30");
+    assertEquals(HttpStatus.CONFLICT,
+        assertThrows(ApiException.class, () -> service.checkInAppointment(3L, checkInReq)).getStatus());
+
+    RescheduleAppointmentRequest reschedReq = new RescheduleAppointmentRequest();
+    reschedReq.setNewDate("2026-12-28");
+    reschedReq.setNewStartTime("09:00");
+    assertEquals(HttpStatus.CONFLICT,
+        assertThrows(ApiException.class, () -> service.rescheduleAppointment(3L, reschedReq)).getStatus());
+
+    // 2) HEALTH10 below cap with rounding: (185,000 + 120,000) * 10% = 30,500 -> 31,000
+    Doctor doc2 = new Doctor();
+    doc2.setId(2L);
+    doc2.setName("Tran Van Hung");
+    doc2.setSpecialty(Specialty.GENERAL);
+    doc2.setConsultationFee(185000);
+    Appointment checkedIn2 = buildAppointment(9L, doc2, "Hoang Gia Bao",
+        LocalDate.of(2026, 12, 23), LocalTime.of(13, 30), AppointmentStatus.CHECKED_IN);
+    when(appointmentRepository.findById(9L)).thenReturn(Optional.of(checkedIn2));
+
+    CompleteAppointmentRequest reqBelowCap = new CompleteAppointmentRequest();
+    reqBelowCap.setServiceFee(120000);
+    reqBelowCap.setDiscountCode("HEALTH10");
+    Appointment done2 = service.completeAppointment(9L, reqBelowCap);
+    assertEquals("HEALTH10", done2.getDiscountCode());
+    assertEquals(31000, done2.getDiscountAmount());
+    assertEquals(274000, done2.getTotalAmount());
+
+    // 3) HEALTH10 hits 50,000 cap AND does not apply to rescheduleFee
+    Doctor doc6 = new Doctor();
+    doc6.setId(6L);
+    doc6.setName("Vo Ngoc Anh");
+    doc6.setSpecialty(Specialty.DERMATOLOGY);
+    doc6.setConsultationFee(320000);
+
+    Appointment checkedInWithResched = buildAppointment(17L, doc6, "Kieu Minh Duc",
+        LocalDate.of(2026, 12, 23), LocalTime.of(15, 30), AppointmentStatus.CHECKED_IN);
+    checkedInWithResched.setRescheduleFee(48000);
+    when(appointmentRepository.findById(17L)).thenReturn(Optional.of(checkedInWithResched));
+
+    CompleteAppointmentRequest reqResched = new CompleteAppointmentRequest();
+    reqResched.setServiceFee(0);
+    reqResched.setDiscountCode("HEALTH10");
+    Appointment done3 = service.completeAppointment(17L, reqResched);
+    // 10% of 320,000 = 32,000 (NOT 10% of 368,000 = 37,000)
+    assertEquals(32000, done3.getDiscountAmount());
+    assertEquals(336000, done3.getTotalAmount());
+
+    Appointment checkedInCap = buildAppointment(16L, doc6, "Cao Bao Ngoc",
+        LocalDate.of(2026, 12, 23), LocalTime.of(14, 30), AppointmentStatus.CHECKED_IN);
+    when(appointmentRepository.findById(16L)).thenReturn(Optional.of(checkedInCap));
+    CompleteAppointmentRequest reqCap = new CompleteAppointmentRequest();
+    reqCap.setServiceFee(300000);
+    reqCap.setDiscountCode("HEALTH10");
+    Appointment doneCap = service.completeAppointment(16L, reqCap);
+    assertEquals(50000, doneCap.getDiscountAmount());
+    assertEquals(570000, doneCap.getTotalAmount());
+  }
+
+  @Test
+  void completeAppointment_rejectsInvalidInputsAndStatuses() {
+    when(appointmentRepository.findById(999L)).thenReturn(Optional.empty());
+    assertEquals(HttpStatus.NOT_FOUND,
+        assertThrows(ApiException.class, () -> service.completeAppointment(999L, null)).getStatus());
+
+    Appointment booked = buildAppointment(1L, generalDoctor, "Nguyen Van An",
+        LocalDate.of(2026, 12, 23), LocalTime.of(8, 0), AppointmentStatus.BOOKED);
+    when(appointmentRepository.findById(1L)).thenReturn(Optional.of(booked));
+    assertEquals(HttpStatus.CONFLICT,
+        assertThrows(ApiException.class, () -> service.completeAppointment(1L, null)).getStatus());
+
+    Appointment checkedIn = buildAppointment(3L, pediatricsDoctor, "Le Hoang Nam",
+        LocalDate.of(2026, 12, 23), LocalTime.of(8, 30), AppointmentStatus.CHECKED_IN);
+    when(appointmentRepository.findById(3L)).thenReturn(Optional.of(checkedIn));
+
+    CompleteAppointmentRequest negFee = new CompleteAppointmentRequest();
+    negFee.setServiceFee(-1000);
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> service.completeAppointment(3L, negFee)).getStatus());
+
+    CompleteAppointmentRequest decimalFee = new CompleteAppointmentRequest();
+    decimalFee.setServiceFee(100.5);
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> service.completeAppointment(3L, decimalFee)).getStatus());
+
+    CompleteAppointmentRequest lowercaseCode = new CompleteAppointmentRequest();
+    lowercaseCode.setDiscountCode("health10");
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> service.completeAppointment(3L, lowercaseCode)).getStatus());
+
+    CompleteAppointmentRequest paddedCode = new CompleteAppointmentRequest();
+    paddedCode.setDiscountCode(" HEALTH10 ");
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> service.completeAppointment(3L, paddedCode)).getStatus());
+  }
+
+  @Test
+  void getRevenueReport_returnsAllDoctorsByIdAndCountsCompletedCancelledIgnoringBookedCheckedIn() {
+    Doctor doc2 = new Doctor();
+    doc2.setId(2L);
+    doc2.setName("Tran Van Hung");
+    doc2.setSpecialty(Specialty.GENERAL);
+    doc2.setConsultationFee(185000);
+
+    when(doctorRepository.findAllByOrderByIdAsc()).thenReturn(List.of(generalDoctor, doc2, pediatricsDoctor));
+
+    Appointment booked = buildAppointment(1L, generalDoctor, "A",
+        LocalDate.of(2026, 12, 15), LocalTime.of(8, 0), AppointmentStatus.BOOKED);
+    Appointment checkedIn = buildAppointment(2L, generalDoctor, "B",
+        LocalDate.of(2026, 12, 15), LocalTime.of(9, 0), AppointmentStatus.CHECKED_IN);
+    Appointment cancelled = buildAppointment(3L, generalDoctor, "C",
+        LocalDate.of(2026, 12, 15), LocalTime.of(10, 0), AppointmentStatus.CANCELLED);
+
+    Appointment completedDoc3 = buildAppointment(4L, pediatricsDoctor, "D",
+        LocalDate.of(2026, 12, 12), LocalTime.of(10, 0), AppointmentStatus.COMPLETED);
+    completedDoc3.setTotalAmount(250000);
+    completedDoc3.setCompletedDate(LocalDate.of(2026, 12, 12));
+
+    Appointment completedOutside = buildAppointment(5L, doc2, "E",
+        LocalDate.of(2026, 12, 5), LocalTime.of(10, 0), AppointmentStatus.COMPLETED);
+    completedOutside.setTotalAmount(185000);
+    completedOutside.setCompletedDate(LocalDate.of(2026, 12, 5));
+
+    when(appointmentRepository.findAllByOrderByIdAsc())
+        .thenReturn(List.of(booked, checkedIn, cancelled, completedDoc3, completedOutside));
+
+    RevenueReportResponse report = service.getRevenueReport("2026-12-10", "2026-12-18");
+    assertEquals(1, report.getCompletedCount());
+    assertEquals(1, report.getCancelledCount());
+    assertEquals(250000L, report.getTotalRevenue());
+    assertEquals(3, report.getDoctors().size());
+    // Ordered by doctor id ascending (1, 2, 3), NOT ranked by revenue
+    assertEquals(1L, report.getDoctors().get(0).getDoctorId());
+    assertEquals(0, report.getDoctors().get(0).getCompletedCount());
+    assertEquals(1, report.getDoctors().get(0).getCancelledCount());
+    assertEquals(0L, report.getDoctors().get(0).getTotalRevenue());
+
+    assertEquals(2L, report.getDoctors().get(1).getDoctorId());
+    assertEquals(0, report.getDoctors().get(1).getCompletedCount());
+
+    assertEquals(3L, report.getDoctors().get(2).getDoctorId());
+    assertEquals(1, report.getDoctors().get(2).getCompletedCount());
+    assertEquals(250000L, report.getDoctors().get(2).getTotalRevenue());
+
+    // Invalid params -> 400
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> service.getRevenueReport("2026-12-20", "2026-12-10")).getStatus());
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> service.getRevenueReport(null, "2026-12-10")).getStatus());
   }
 
   @Test

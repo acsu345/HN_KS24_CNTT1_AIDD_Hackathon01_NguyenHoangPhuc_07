@@ -1,6 +1,7 @@
 package com.clinicq.controller;
 
 import com.clinicq.dto.CheckInRequest;
+import com.clinicq.dto.CompleteAppointmentRequest;
 import com.clinicq.dto.CreateAppointmentRequest;
 import com.clinicq.dto.RescheduleAppointmentRequest;
 import com.clinicq.dto.RescheduleAppointmentResponse;
@@ -54,5 +55,13 @@ public class AppointmentController {
   @GetMapping("/{id}/reschedule-history")
   public Map<String, List<AppointmentRescheduleHistory>> getRescheduleHistory(@PathVariable Long id) {
     return Map.of("history", appointmentService.getRescheduleHistory(id));
+  }
+
+  @PostMapping("/{id}/complete")
+  public Map<String, Appointment> completeAppointment(
+      @PathVariable Long id,
+      @RequestBody(required = false) CompleteAppointmentRequest request) {
+    Appointment completed = appointmentService.completeAppointment(id, request);
+    return Map.of("appointment", completed);
   }
 }
